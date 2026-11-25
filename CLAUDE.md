@@ -53,6 +53,16 @@ where two facts sit side by side as layout, separate them with spacing or a thin
 between elements rather than a glyph. The one exception is code that strips bullets from
 pasted input (`web/src/name-parser.js`).
 
+### No all-caps
+
+**Never render UI text in all capitals.** Not headings, labels, buttons, badges, ribbons,
+eyebrows, table headers or section titles. No `text-transform: uppercase`, no
+`font-variant-caps: all-small-caps` (or small, petite or all-petite caps), and no copy
+typed in capitals for emphasis (`NEW`, `SIGN UP`). Write sentence case and carry the
+emphasis with weight, size or color. Acronyms and proper names keep their own capitals
+(`PDSA`, `UCF`, `CSV`, `QR`). `scripts/check_ui_copy.mjs` rejects the caps styles in
+`web/`; a line that needs one anyway takes a `copy-ok` comment.
+
 ### Public Sans, self-hosted
 
 **Public Sans is the typeface throughout**, for the admin UI, the check-in page and the
