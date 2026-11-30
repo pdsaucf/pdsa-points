@@ -8,13 +8,29 @@ const FILTERS = [
   { value: 'attended', label: 'Approved' },
   { value: 'waiting', label: 'Waiting' },
   { value: 'declined', label: 'Declined' },
+  { value: 'penalty', label: 'Penalties' },
 ];
 
 const STATUS = {
   attended: 'Approved',
   waiting: 'Waiting',
   declined: 'Declined',
+  penalty: 'Penalty',
 };
+
+/**
+ * A penalty from portal_attendance() drawn as a row like an event's: the
+ * reason, or the event a no-show came from, as the title, and the points
+ * taken as its credit.
+ */
+function penaltyAsRow(penalty) {
+  return {
+    status: 'penalty',
+    title: penalty.kind === 'no_show' ? `No-show, ${penalty.event_title}` : penalty.reason,
+    occurred_on: penalty.applied_on,
+    categories: [{ name: penalty.category, deduction: Number(penalty.points) }],
+  };
+}
 
 export function createHistory() {
   const el = {
@@ -40,7 +56,7 @@ export function createHistory() {
   });
 
   const recordEvents = () =>
-    (answer?.events ?? [])
+    [...(answer?.events ?? []), ...(answer?.penalties ?? []).map(penaltyAsRow)]
       .filter((event) => STATUS[event.status])
       .sort(
         (a, b) =>
@@ -52,7 +68,8 @@ export function createHistory() {
     return h(
       'ul',
       { class: 'credit-list' },
-      ...(event.categories ?? []).map((category) => h('li', {}, categoryCredit(category))),
+      ...(event.categories ?? []).map((category) =>
+        h('li', {}, category.deduction ? `${category.name}: −${category.deduction}` : categoryCredit(category))),
     );
   }
 

@@ -18,7 +18,7 @@
 // Kept in its own file so nothing here can change how the anonymous check-in
 // mock behaves. server.mjs imports it and routes to it.
 
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, createHash, randomUUID } from 'node:crypto';
 import { buildDatabase, ACCOUNTS, MOCK_PASSCODE } from './admin-fixtures.mjs';
 // The same trigram measure the review queue ranks with, so the duplicate view
 // here pairs the same people the database's pg_trgm one would.
@@ -402,12 +402,16 @@ const RELATIONS = {
   events: {
     event_categories: { table: 'event_categories', kind: 'many', from: 'id', to: 'event_id' },
     event_signup_questions: { table: 'event_signup_questions', kind: 'many', from: 'id', to: 'event_id' },
+    event_noshow_penalties: { table: 'event_noshow_penalties', kind: 'one', from: 'id', to: 'event_id' },
     event_evidence_requirements: {
       table: 'event_evidence_requirements',
       kind: 'many',
       from: 'id',
       to: 'event_id',
     },
+  },
+  event_noshow_penalties: {
+    categories: { table: 'categories', kind: 'one', from: 'category_id', to: 'id' },
   },
   event_categories: {
     categories: { table: 'categories', kind: 'one', from: 'category_id', to: 'id' },
@@ -572,10 +576,56 @@ function creditRows() {
   return out;
 }
 
+/**
+ * v_noshow_penalties (migration 32): confirmed, going member sign-ups on an
+ * event with a no-show rule, and no approved or pending attendance there.
+ */
+export function noshowPenaltyRows() {
+  const out = [];
+  const going = new Map(signupRows().map((row) => [row.id, row.state === 'going']));
+  for (const signup of db.event_signups) {
+    if (signup.status !== 'confirmed' || !signup.member_id || !going.get(signup.id)) continue;
+    const rule = db.event_noshow_penalties.find((row) => row.event_id === signup.event_id);
+    const event = db.events.find((row) => row.id === signup.event_id);
+    if (!rule || !event) continue;
+    const attended = db.attendance_records.some((record) =>
+      record.event_id === event.id && record.member_id === signup.member_id &&
+      (record.status === 'approved' || record.status === 'pending'));
+    if (attended) continue;
+    const end = event.ends_at ?? event.starts_at ?? `${event.occurred_on}T23:59:59-05:00`;
+    out.push({
+      signup_id: signup.id,
+      event_id: event.id,
+      member_id: signup.member_id,
+      academic_year_id: event.academic_year_id,
+      occurred_on: event.occurred_on,
+      category_id: rule.category_id,
+      points: Number(rule.points),
+      applies_at: new Date(new Date(end).getTime() + rule.grace_days * 24 * 60 * 60 * 1000).toISOString(),
+      penalty_waived_at: signup.penalty_waived_at ?? null,
+    });
+  }
+  return out;
+}
+
+/** v_member_credit: attendance credit plus penalties as negative credit. */
+function memberCreditRows() {
+  const now = Date.now();
+  return [
+    ...creditRows(),
+    ...db.member_penalties
+      .filter((row) => !row.removed_at)
+      .map((row) => ({ ...row, credit: -Number(row.points) })),
+    ...noshowPenaltyRows()
+      .filter((row) => !row.penalty_waived_at && new Date(row.applies_at).getTime() <= now)
+      .map((row) => ({ ...row, credit: -row.points })),
+  ];
+}
+
 /** v_member_category_totals. */
 function categoryTotalRows() {
   const totals = new Map();
-  for (const row of creditRows()) {
+  for (const row of memberCreditRows()) {
     const key = `${row.member_id}:${row.academic_year_id}:${row.category_id}`;
     const held = totals.get(key);
     if (held) held.total += row.credit;
@@ -1039,6 +1089,8 @@ export function signupRows() {
 
 const VIEWS = {
   v_event_signups: signupRows,
+  v_noshow_penalties: noshowPenaltyRows,
+  v_member_credit: memberCreditRows,
   v_attendance_credit: creditRows,
   v_member_category_totals: categoryTotalRows,
   v_member_status: memberStatusRows,
@@ -2208,9 +2260,72 @@ function signupView(id) {
       ends_at: event.ends_at ?? null,
       location: event.location ?? null,
       attire: event.attire ?? null,
+      noshow_penalty: noshowPenaltyJson(event.id),
       past: event.occurred_on < today,
     },
   };
+}
+
+/** fn_noshow_penalty_json(): the rule as the public surfaces carry it. */
+function noshowPenaltyJson(eventId) {
+  const rule = db.event_noshow_penalties.find((row) => row.event_id === eventId);
+  if (!rule) return null;
+  const category = db.categories.find((row) => row.id === rule.category_id);
+  return { points: Number(rule.points), category: category?.name ?? '', grace_days: rule.grace_days };
+}
+
+/** fn_apply_noshow_penalty(), in the mock. Returns a problem, or null. */
+function noshowPenaltyProblem(form) {
+  const rule = form.noshow_penalty;
+  if (!form.enabled || !rule) return null;
+  const points = Number(rule.points);
+  if (!Number.isFinite(points) || points <= 0 || points > 100) {
+    return 'Penalty points must be more than 0 and at most 100.';
+  }
+  const grace = Number(rule.grace_days ?? 2);
+  if (!Number.isInteger(grace) || grace < 0 || grace > 30) {
+    return 'The penalty applies 0 to 30 days after the event.';
+  }
+  if (!db.categories.some((row) => row.id === rule.category_id)) return 'That category is not available.';
+  return null;
+}
+
+function applyNoshowPenalty(eventId, form) {
+  db.event_noshow_penalties = db.event_noshow_penalties.filter((row) => row.event_id !== eventId);
+  const rule = form.noshow_penalty;
+  if (!form.enabled || !rule) return;
+  db.event_noshow_penalties.push({
+    event_id: eventId,
+    category_id: rule.category_id,
+    points: Number(rule.points),
+    grace_days: Number(rule.grace_days ?? 2),
+  });
+}
+
+/** fn_portal_penalties(), in the mock. */
+function portalPenalties(memberId, yearId) {
+  const name = (id) => db.categories.find((row) => row.id === id)?.name ?? '';
+  const now = Date.now();
+  return [
+    ...db.member_penalties
+      .filter((row) => row.member_id === memberId && row.academic_year_id === yearId && !row.removed_at)
+      .map((row) => ({
+        kind: 'manual', applied_on: row.occurred_on, points: Number(row.points),
+        category: name(row.category_id), reason: row.reason, event_title: null, event_on: null,
+      })),
+    ...noshowPenaltyRows()
+      .filter((row) => row.member_id === memberId && row.academic_year_id === yearId &&
+        !row.penalty_waived_at && new Date(row.applies_at).getTime() <= now)
+      .map((row) => {
+        const event = db.events.find((one) => one.id === row.event_id);
+        return {
+          kind: 'no_show',
+          applied_on: new Date(row.applies_at).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }),
+          points: row.points, category: name(row.category_id), reason: 'No-show',
+          event_title: event?.title ?? '', event_on: event?.occurred_on ?? null,
+        };
+      }),
+  ].sort((a, b) => String(b.applied_on).localeCompare(String(a.applied_on)));
 }
 
 function signupFormProblem(form) {
@@ -2595,7 +2710,7 @@ export const ADMIN_RPC = {
   save_event(res, body, req, helpers, anonKey) {
     const form = body.p_signup_form ?? null;
     if (form) {
-      const problem = signupFormProblem(form);
+      const problem = signupFormProblem(form) ?? noshowPenaltyProblem(form);
       if (problem) {
         helpers.pds(res, 'PDS03', problem);
         return;
@@ -2604,11 +2719,101 @@ export const ADMIN_RPC = {
     const wrapped = {
       ...helpers,
       json: (r, status, payload) => {
-        if (status === 200 && form) applySignupForm(body.p_event_id, form);
+        if (status === 200 && form) {
+          applySignupForm(body.p_event_id, form);
+          applyNoshowPenalty(body.p_event_id, form);
+        }
         helpers.json(r, status, payload);
       },
     };
     ADMIN_RPC.save_event_config(res, body, req, wrapped, anonKey);
+  },
+
+  /** set_noshow_penalty_waived(p_signup_id, p_waived): officer, audited. */
+  set_noshow_penalty_waived(res, body, req, helpers, anonKey) {
+    const { json, pds } = helpers;
+    const auth = resolveAuth(req, anonKey);
+    if (!isOfficer(auth)) {
+      pds(res, 'PDS07', 'This action requires an officer account.');
+      return;
+    }
+    const row = db.event_signups.find((one) => one.id === body.p_signup_id);
+    if (!row) {
+      pds(res, 'PDS03', 'Unknown sign-up.');
+      return;
+    }
+    row.penalty_waived_at = body.p_waived ? row.penalty_waived_at ?? new Date().toISOString() : null;
+    audit(auth, body.p_waived ? 'waive_noshow_penalty' : 'restore_noshow_penalty', 'event', row.event_id, {
+      signup_id: row.id,
+    });
+    record({ fn: 'set_noshow_penalty_waived', signupId: row.id, waived: Boolean(body.p_waived) });
+    json(res, 200, { id: row.id, waived: Boolean(row.penalty_waived_at) });
+  },
+
+  /** add_member_penalty(): officer, audited. */
+  add_member_penalty(res, body, req, helpers, anonKey) {
+    const { json, pds } = helpers;
+    const auth = resolveAuth(req, anonKey);
+    if (!isOfficer(auth)) {
+      pds(res, 'PDS07', 'This action requires an officer account.');
+      return;
+    }
+    const points = Number(body.p_points);
+    const reason = String(body.p_reason ?? '').trim();
+    if (!Number.isFinite(points) || points <= 0 || points > 100) {
+      pds(res, 'PDS03', 'Penalty points must be more than 0 and at most 100.');
+      return;
+    }
+    if (!reason) {
+      pds(res, 'PDS03', 'A penalty needs a reason.');
+      return;
+    }
+    if (!db.members.some((row) => row.id === body.p_member_id)) {
+      pds(res, 'PDS03', 'Unknown member.');
+      return;
+    }
+    if (!db.categories.some((row) => row.id === body.p_category_id && !row.archived_at)) {
+      pds(res, 'PDS03', 'That category is not available.');
+      return;
+    }
+    const row = {
+      id: randomUUID(),
+      member_id: body.p_member_id,
+      academic_year_id: body.p_academic_year_id,
+      category_id: body.p_category_id,
+      points,
+      reason,
+      occurred_on: new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' }),
+      created_by: auth.userId,
+      created_at: new Date().toISOString(),
+      removed_at: null,
+      removed_by: null,
+    };
+    db.member_penalties.push(row);
+    audit(auth, 'add_member_penalty', 'member', row.member_id, { penalty_id: row.id });
+    record({ fn: 'add_member_penalty', memberId: row.member_id, points });
+    json(res, 200, row);
+  },
+
+  /** remove_member_penalty(): officer, audited, keeps the row. */
+  remove_member_penalty(res, body, req, helpers, anonKey) {
+    const { json, pds } = helpers;
+    const auth = resolveAuth(req, anonKey);
+    if (!isOfficer(auth)) {
+      pds(res, 'PDS07', 'This action requires an officer account.');
+      return;
+    }
+    const row = db.member_penalties.find((one) => one.id === body.p_penalty_id);
+    if (!row) {
+      pds(res, 'PDS03', 'Unknown penalty.');
+      return;
+    }
+    if (!row.removed_at) {
+      Object.assign(row, { removed_at: new Date().toISOString(), removed_by: auth.userId });
+      audit(auth, 'remove_member_penalty', 'member', row.member_id, { penalty_id: row.id });
+    }
+    record({ fn: 'remove_member_penalty', penaltyId: row.id });
+    json(res, 200, { id: row.id, removed: true });
   },
 
   /** remove_event_signup(p_signup_id uuid): officer, cancels one sign-up. */
@@ -5258,6 +5463,7 @@ export const ADMIN_RPC = {
       member: { id: member.id, display_name: member.display_name },
       scorecard: portalScorecardSnapshot(member.id, year),
       events,
+      penalties: portalPenalties(member.id, year.id),
     });
   },
 
@@ -5319,6 +5525,7 @@ export const ADMIN_RPC = {
           members_only: Boolean(event.members_only),
           released_at: releasedAt(event),
           signups: event.signups_enabled ? signupBlock(event) : null,
+          noshow_penalty: event.signups_enabled ? noshowPenaltyJson(event.id) : null,
           categories,
         };
       });

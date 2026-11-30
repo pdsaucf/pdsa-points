@@ -8,6 +8,7 @@ export const EVENT_SELECT = [
   'members_only,signups_enabled,signup_capacity,signup_closes_at,published_at',
   'signup_email_days_before,signup_email_time,signup_confirm_hours,signup_email_subject,signup_email_body',
   'event_signup_questions(id,position,kind,prompt,is_required,options)',
+  'event_noshow_penalties(category_id,points,grace_days,categories(name))',
   'event_categories(category_id,credit_mode,fixed_credit,categories(id,name))',
   'event_evidence_requirements(id,kind,is_required,prompt)',
 ].join(',');

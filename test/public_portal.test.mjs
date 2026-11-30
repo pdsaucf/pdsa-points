@@ -296,7 +296,7 @@ test('an id nobody has is refused the same way', async () => {
 test('every event this member could have attended is present once with grouped category credit', async () => {
   const card = await attendance(MEMBERS.ada);
   assert.ok(Array.isArray(card.events), 'the attendance contract has no event list');
-  assert.deepEqual(Object.keys(card).sort(), ['events', 'member', 'scorecard', 'year']);
+  assert.deepEqual(Object.keys(card).sort(), ['events', 'member', 'penalties', 'scorecard', 'year']);
   assert.deepEqual(Object.keys(card.scorecard).sort(), [
     'categories',
     'is_honorary',

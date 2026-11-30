@@ -47,6 +47,8 @@ const CATEGORIES = [
   { id: 'c0000000-0000-4000-a000-00000000000c', slug: 'media-speaking', name: 'Media Speaking', sort_order: 60 },
   { id: 'c0000000-0000-4000-a000-00000000000b', slug: 'pdsa-post', name: 'PDSA Post', sort_order: 70 },
   { id: 'c0000000-0000-4000-a000-00000000000d', slug: 'media-writing', name: 'Media Writing', sort_order: 80 },
+  // The category the no-show penalty on the clinical workshops comes out of.
+  { id: 'c0000000-0000-4000-a000-000000000010', slug: 'clinical-workshops', name: 'Clinical Workshops', sort_order: 82 },
   // The year-scoping trap: an event_categories row for YEAR_PAST only (see
   // EVENT_CATEGORIES below, attached to EVENTS[3]), and no requirement
   // measures it. Current-year display usage must read zero; delete-eligibility
@@ -1330,6 +1332,8 @@ export function buildDatabase() {
   };
   const clinicDate = daysFromNow(6);
   const gbmDate = daysFromNow(9);
+  const sutureDate = daysFromNow(-4);
+  const CLINICAL = 'c0000000-0000-4000-a000-000000000010';
   const signupEvents = [
     {
       id: 'e0000000-0000-4000-a000-000000000ea5',
@@ -1365,6 +1369,27 @@ export function buildDatabase() {
       signup_capacity: null,
       category_id: CATEGORIES[0].id,
     },
+    // Already happened, with a no-show penalty past its grace period.
+    {
+      id: 'e0000000-0000-4000-a000-000000000ea7',
+      academic_year_id: YEAR_CURRENT,
+      title: 'Clinical Workshop: Suture Techniques',
+      occurred_on: sutureDate,
+      starts_at: etAt(sutureDate, 18),
+      ends_at: etAt(sutureDate, 20),
+      is_published: true,
+      location: 'HPA II, Room 108',
+      attire: 'Scrubs',
+      members_only: true,
+      signups_enabled: true,
+      signup_capacity: 8,
+      category_id: CLINICAL,
+    },
+  ];
+  // The clinical workshops' rule: 1 Clinical Workshops point, 2 days after.
+  const noshowPenalties = [
+    { event_id: signupEvents[0].id, category_id: CLINICAL, points: 1, grace_days: 2 },
+    { event_id: signupEvents[2].id, category_id: CLINICAL, points: 1, grace_days: 2 },
   ];
   const Q = (n) => `q5000000-0000-4000-a000-${String(n).padStart(12, '0')}`;
   const signupQuestions = [
@@ -1424,6 +1449,28 @@ export function buildDatabase() {
     });
   });
 
+  // The suture workshop: six confirmed, four came, two did not and lose the
+  // point.
+  const sutureMembers = signupMembers.slice(22, 28);
+  sutureMembers.forEach((member, index) => {
+    const at = new Date(Date.now() - (8 * 24 - index) * 60 * 60 * 1000).toISOString();
+    signupRows.push({
+      id: `s5000000-0000-4000-a000-${String(200 + index).padStart(12, '0')}`,
+      event_id: signupEvents[2].id,
+      member_id: member.id,
+      name: member.display_name,
+      email: member.email,
+      answers: {},
+      status: 'confirmed',
+      created_at: at,
+      emailed_at: at,
+      confirm_by: at,
+      confirmed_at: at,
+      cancelled_at: null,
+      cancelled_by: null,
+    });
+  });
+
   let historySeq = 0;
   const approve = (memberId, eventId, value = null) => {
     historySeq += 1;
@@ -1460,6 +1507,27 @@ export function buildDatabase() {
     if (strength >= 7) approve(member.id, postEvent);
     if (strength >= 5 && strength < 7) approve(member.id, writingEvent);
   });
+
+  // The suture workshop's attendance: four came. A pending record would join
+  // the review queue, whose counts the admin checks pin exactly.
+  sutureMembers.slice(0, 4).forEach((member) => approve(member.id, signupEvents[2].id));
+
+  // One penalty given by hand, on the first member who missed the workshop.
+  const memberPenalties = [
+    {
+      id: 'p6000000-0000-4000-a000-000000000001',
+      member_id: sutureMembers[4].id,
+      academic_year_id: YEAR_CURRENT,
+      category_id: CATEGORIES[0].id,
+      points: 1,
+      reason: 'Left GBM 3 before the vote',
+      occurred_on: daysFromNow(-10),
+      created_by: USERS.officer,
+      created_at: new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString(),
+      removed_at: null,
+      removed_by: null,
+    },
+  ];
 
   /*
     The NEARLY cohort. Every number here is chosen against a threshold in the
@@ -1627,6 +1695,8 @@ export function buildDatabase() {
     event_evidence_requirements: EVENT_EVIDENCE.map((row) => ({ ...row })),
     event_signup_questions: signupQuestions,
     event_signups: signupRows,
+    event_noshow_penalties: noshowPenalties,
+    member_penalties: memberPenalties,
     requirement_sets: sets,
     requirement_nodes: nodes,
     requirement_node_categories: nodeCategories,

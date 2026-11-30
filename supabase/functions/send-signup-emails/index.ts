@@ -24,7 +24,17 @@ const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY') ?? '';
 const FROM = Deno.env.get('SIGNUP_EMAIL_FROM') ?? '';
 const SITE_URL = (Deno.env.get('SITE_URL') ?? 'https://points.pdsaucf.com').replace(/\/+$/, '');
 
-type Due = { signup_id: string; delivery_id: string; token: string; email: string; subject: string; body: string };
+type Due = {
+  signup_id: string;
+  delivery_id: string;
+  token: string;
+  email: string;
+  subject: string;
+  body: string;
+  // The event's no-show penalty in words, fixed when the email was claimed,
+  // or null. Printed right above Confirm spot.
+  notice: string | null;
+};
 
 const escapeHtml = (value: string) =>
   String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -49,10 +59,15 @@ async function rpc(name: string, args: unknown) {
  */
 async function send(due: Due): Promise<'sent' | 'rejected' | 'unknown'> {
   const link = `${SITE_URL}/events/?signup=${due.token}`;
-  const text = `${due.body}\n\nConfirm your spot: ${link}\nCancel instead: ${link}\n`;
+  const notice = due.notice ? `${due.notice}\n\n` : '';
+  const text = `${due.body}\n\n${notice}Confirm your spot: ${link}\nCancel instead: ${link}\n`;
   const html =
     `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#2a2721">` +
     `<p style="white-space:pre-wrap;margin:0 0 20px">${escapeHtml(due.body)}</p>` +
+    (due.notice
+      ? `<p style="margin:0 0 16px;padding:8px 12px;background:#fbeae6;color:#8a1f16;border-radius:8px;` +
+        `font-weight:600">${escapeHtml(due.notice)}</p>`
+      : '') +
     `<p style="margin:0 0 12px"><a href="${link}" style="display:inline-block;padding:12px 22px;` +
     `background:#59328f;color:#ffffff;border-radius:8px;text-decoration:none;font-weight:600">Confirm spot</a></p>` +
     `<p style="margin:0"><a href="${link}" style="color:#59328f">Cancel sign-up</a></p></div>`;

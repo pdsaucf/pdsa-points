@@ -433,6 +433,18 @@ body {
   color: var(--ink-muted);
 }
 
+/* The no-show rule, from the officer's setting. */
+.signup-penalty-rule {
+  margin: 0;
+  padding: 0.375rem 0.625rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
 .signup-form {
   display: flex;
   flex-direction: column;

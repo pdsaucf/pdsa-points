@@ -25,7 +25,21 @@ export const PLACEHOLDERS = [
   { token: '{time}', label: 'Time' },
   { token: '{location}', label: 'Location' },
   { token: '{confirm_by}', label: 'Confirm by' },
+  { token: '{penalty}', label: 'Penalty' },
 ];
+
+/**
+ * An event's no-show rule in words, as fn_noshow_penalty_text() writes it:
+ * 'No-show after confirming: −1 Clinical point'. Empty with no rule.
+ *
+ * @param {{points: number|string, category: string}|null} rule
+ */
+export function penaltyText(rule) {
+  if (!rule || !rule.category) return '';
+  const points = Number(rule.points);
+  if (!Number.isFinite(points) || points <= 0) return '';
+  return `No-show after confirming: −${points} ${rule.category} ${points === 1 ? 'point' : 'points'}`;
+}
 
 const NY = 'America/New_York';
 
@@ -89,9 +103,9 @@ export function emailAt(occurredOn, daysBefore, time) {
  * @param {string} template
  * @param {{name: string, event: {title: string, occurred_on: string,
  *   starts_at?: string|null, ends_at?: string|null, location?: string|null},
- *   confirmBy: Date|string}} values
+ *   confirmBy: Date|string, penalty?: {points: number, category: string}|null}} values
  */
-export function renderEmail(template, { name, event, confirmBy }) {
+export function renderEmail(template, { name, event, confirmBy, penalty = null }) {
   const values = {
     '{name}': name,
     '{event}': event.title ?? '',
@@ -99,6 +113,7 @@ export function renderEmail(template, { name, event, confirmBy }) {
     '{time}': timeRange(event.starts_at, event.ends_at),
     '{location}': event.location || 'location TBA',
     '{confirm_by}': confirmByLabel(confirmBy),
+    '{penalty}': penaltyText(penalty),
   };
-  return String(template ?? '').replace(/\{(name|event|date|time|location|confirm_by)\}/g, (token) => values[token]);
+  return String(template ?? '').replace(/\{(name|event|date|time|location|confirm_by|penalty)\}/g, (token) => values[token]);
 }

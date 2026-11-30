@@ -213,12 +213,14 @@ export function dedupe(people) {
  *
  * A leading =, +, - or @ is prefixed with an apostrophe. Excel reads those as
  * the start of a formula, and a member whose surname somebody typed with a
- * leading hyphen should not become a spreadsheet error, or worse.
+ * leading hyphen should not become a spreadsheet error, or worse. A plain
+ * negative number is let through as the number it is: a penalty can take a
+ * category total below zero (docs/11-penalties.md), and '-1 is not a figure.
  */
 export function csvCell(value) {
   if (value === null || value === undefined) return '';
   let text = String(value);
-  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  if (/^[=+\-@\t\r]/.test(text) && !/^-\d+(\.\d+)?$/.test(text)) text = `'${text}`;
   if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
   return text;
 }

@@ -126,6 +126,14 @@ export function createSignupSheet(ctx, host) {
     busy: false,
     addPick: null, // a member id, 'guest', or null
     removing: null,
+    // v_noshow_penalties by sign-up id: who owes the event's no-show penalty.
+    penalties: new Map(),
+  };
+
+  /** The event's no-show rule, or null. PostgREST embeds it as an object. */
+  const rule = () => {
+    const found = state.event?.event_noshow_penalties;
+    return (Array.isArray(found) ? found[0] : found) ?? null;
   };
 
   const questions = () =>
@@ -148,15 +156,25 @@ export function createSignupSheet(ctx, host) {
     state.loadToken += 1;
     const token = state.loadToken;
     try {
-      const rows = await select('v_event_signups', {
-        select: SIGNUP_SELECT,
-        filters: { event_id: `eq.${event.id}` },
-      });
+      const [rows, penalties] = await Promise.all([
+        select('v_event_signups', {
+          select: SIGNUP_SELECT,
+          filters: { event_id: `eq.${event.id}` },
+        }),
+        rule()
+          ? select('v_noshow_penalties', {
+              select: 'signup_id,points,applies_at,penalty_waived_at',
+              filters: { event_id: `eq.${event.id}` },
+            })
+          : [],
+      ]);
       if (token !== state.loadToken) return;
       state.rows = rows;
+      state.penalties = new Map(penalties.map((row) => [row.signup_id, row]));
     } catch (err) {
       if (token !== state.loadToken) return;
       state.rows = [];
+      state.penalties = new Map();
       ctx.fail(err, () => show(event, records, roster));
     }
     render();
@@ -210,6 +228,8 @@ export function createSignupSheet(ctx, host) {
     }
     const attended = state.rows.filter((row) => attendanceOf(row, state.records, eventIsPast()) === 'attended').length;
     if (going || attended) parts.push(`${attended} attended`);
+    const penalized = [...state.penalties.values()].filter((row) => penaltyState(row) === 'applied').length;
+    if (penalized) parts.push(`${penalized} penalized`);
     el.summary.textContent = parts.join(', ');
 
     el.filters.replaceChildren(
@@ -250,6 +270,7 @@ export function createSignupSheet(ctx, host) {
         h('th', { scope: 'col' }, 'Status'),
         h('th', { scope: 'col' }, 'Confirmed'),
         h('th', { scope: 'col' }, 'Attended'),
+        rule() ? h('th', { scope: 'col' }, 'Penalty') : null,
         h('th', { scope: 'col' }, 'Signed up'),
         ...qs.map((question) => h('th', { scope: 'col' }, question.prompt)),
         h('th', { scope: 'col' }, 'Email'),
@@ -288,6 +309,7 @@ export function createSignupSheet(ctx, host) {
           ? h('span', { class: 'signup-attended', dataset: { attended } }, ATTENDED_LABEL[attended])
           : null,
       ),
+      rule() ? h('td', { class: 'signup-col-penalty' }, ...penaltyCell(row)) : null,
       h('td', { class: 'signup-col-when' }, when(row.created_at)),
       ...qs.map((question) => h('td', { class: 'signup-col-answer' }, answerText(question, row.answers))),
       h('td', { class: 'signup-col-email' }, row.email ?? ''),
@@ -311,6 +333,59 @@ export function createSignupSheet(ctx, host) {
     );
   }
 
+  /** 'applied', 'waiting' (grace period not over), 'waived', or null. */
+  function penaltyState(penalty) {
+    if (!penalty) return null;
+    if (penalty.penalty_waived_at) return 'waived';
+    return new Date(penalty.applies_at) <= new Date() ? 'applied' : 'waiting';
+  }
+
+  /** '−1 Clinical' and Waive, 'Applies Oct 11', or 'Waived' and Restore. */
+  function penaltyCell(row) {
+    const penalty = state.penalties.get(row.id);
+    const status = penaltyState(penalty);
+    if (!status) return [];
+    if (status === 'waiting') {
+      return [h('span', { class: 'signup-penalty', dataset: { penalty: status } },
+        `Applies ${shortDate(new Date(penalty.applies_at).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }))}`)];
+    }
+    const waived = status === 'waived';
+    return [
+      h('span', { class: 'signup-penalty', dataset: { penalty: status } },
+        waived ? 'Waived' : `−${Number(penalty.points)} ${rule()?.categories?.name ?? ''}`.trim()),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'button button-small',
+          'aria-label': `${waived ? 'Restore' : 'Waive'} penalty for ${row.name}`,
+          disabled: state.busy,
+          onClick: () => setWaived(row, !waived),
+        },
+        waived ? 'Restore' : 'Waive',
+      ),
+    ];
+  }
+
+  async function setWaived(row, waived) {
+    if (state.busy) return;
+    state.busy = true;
+    render();
+    try {
+      await callRpc('set_noshow_penalty_waived', { p_signup_id: row.id, p_waived: waived });
+      const said = waived ? `Penalty waived, ${row.name}` : `Penalty restored, ${row.name}`;
+      ctx.note(said);
+      announce(said);
+      state.busy = false;
+      await show(state.event, state.records, state.roster);
+      ctx.onPenaltyChanged?.();
+    } catch (err) {
+      state.busy = false;
+      render();
+      ctx.fail(err, null);
+    }
+  }
+
   // -------------------------------------------------------------------------
   // Export
   // -------------------------------------------------------------------------
@@ -319,7 +394,7 @@ export function createSignupSheet(ctx, host) {
     const qs = questions();
     const spots = placesInLine();
     const rows = [
-      ['#', 'Name', 'Member', 'Email', 'Status', 'Confirmed', 'Attended', 'Signed up', ...qs.map((q) => q.prompt)],
+      ['#', 'Name', 'Member', 'Email', 'Status', 'Confirmed', 'Attended', 'Penalty', 'Signed up', ...qs.map((q) => q.prompt)],
       ...sortedRows().map((row) => {
         const spot = spots.get(row.id);
         const attended = attendanceOf(row, state.records, eventIsPast());
@@ -331,6 +406,7 @@ export function createSignupSheet(ctx, host) {
           signupStateLabel(row),
           replyLabel(row),
           attended ? ATTENDED_LABEL[attended] : '',
+          { applied: 'Applied', waiting: 'Pending', waived: 'Waived' }[penaltyState(state.penalties.get(row.id))] ?? '',
           row.created_at ?? '',
           ...qs.map((question) => answerText(question, row.answers)),
         ];

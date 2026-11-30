@@ -27,7 +27,7 @@ import { rpc } from './api.js';
 import { RpcError, NetworkError } from './errors.js';
 import { todayInNewYork } from './events-model.js';
 import { easternTime } from './portal-record.js';
-import { confirmByLabel, longDate } from './signup-email.js';
+import { confirmByLabel, longDate, penaltyText } from './signup-email.js';
 import { normaliseName } from './match.js';
 import { $, h, announce, setHidden } from './ui.js';
 
@@ -319,6 +319,8 @@ function drawSignupArea(area, event) {
   if (spots) {
     children.push(h('p', { class: 'event-card-spots', dataset: { full: String(isFull(signups)), closed: String(!signups.open) } }, spots));
   }
+  const penalty = penaltyLine(event.noshow_penalty);
+  if (penalty) children.push(penalty);
 
   if (form.stage === 'done') {
     children.push(doneBlock(form.result, isHeadcount(event)));
@@ -343,6 +345,16 @@ function drawSignupArea(area, event) {
     );
   }
   area.replaceChildren(...children);
+}
+
+/**
+ * The event's no-show rule, built from what the officer set: shown on the
+ * card, above the form, and on the page the emailed link opens, so nobody
+ * confirms a spot without having seen it.
+ */
+function penaltyLine(rule) {
+  const text = penaltyText(rule);
+  return text ? h('p', { class: 'signup-penalty-rule' }, text) : null;
 }
 
 /** The confirmation of a sign-up just made, in place of the form. */
@@ -790,6 +802,7 @@ function drawSignupLink(token, view, { askingCancel = false } = {}) {
       event.location ? h('p', { class: 'muted' }, event.location) : null,
       h('p', { class: 'signup-link-who' }, h('span', {}, view.name), statePill(view.state, view.waitlist_position)),
       replyLine,
+      live && !event.past ? penaltyLine(event.noshow_penalty) : null,
       ...actions,
     ),
   );

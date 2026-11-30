@@ -615,6 +615,13 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* A penalty reads as points taken, not earned. */
+.record-table tr[data-status='penalty'] .credit-list,
+.record-card[data-status='penalty'] .credit-list {
+  color: var(--danger);
+  font-weight: 600;
+}
+
 .credit-list {
   margin: 0;
   padding: 0;

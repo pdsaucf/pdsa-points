@@ -12,7 +12,8 @@
 //               same function v_member_status uses for is_honorary, so the
 //               checklist and the star on the board can never disagree
 //   records     every attendance record for the year: what it was for, when,
-//               what credit it carried, where it came from, and its status
+//               what credit it carried, where it came from, and its status,
+//               and every penalty beside them (docs/11-penalties.md)
 //
 // AND ONE WRITE. An officer can add a record by hand, because that is how the
 // spreadsheet workflow actually operated: somebody says "I was there, I signed
@@ -72,6 +73,14 @@ export function createMember(ctx) {
     records: $('member-records'),
     recordsCount: $('member-records-count'),
     addRecord: $('member-add-record'),
+    addPenalty: $('member-add-penalty'),
+    penaltyDialog: $('penalty-dialog'),
+    penaltyForm: $('penalty-form'),
+    penaltyWho: $('penalty-who'),
+    penaltyPoints: $('penalty-points'),
+    penaltyCategory: $('penalty-category'),
+    penaltyReason: $('penalty-reason'),
+    penaltyError: $('penalty-error'),
     remove: $('member-remove'),
     needs: $('member-needs'),
     recordsFilter: $('member-records-filter'),
@@ -108,6 +117,11 @@ export function createMember(ctx) {
     totals: new Map(),
     checklist: [],
     records: [],
+    // Manual and no-show penalties, one shape: see penaltyRows().
+    penalties: [],
+    allCategories: [],
+    // The member an open Add penalty dialog was opened for.
+    penaltyFor: null,
     recordFilter: 'all',
     // The member an open Add record dialog was opened for. See openRecordDialog().
     recordFor: null,
@@ -143,7 +157,7 @@ export function createMember(ctx) {
     const yearId = ctx.year.id;
 
     try {
-      const [members, enrollments, categories, statuses, totals, records] =
+      const [members, enrollments, categories, statuses, totals, records, manual, noShows] =
         await Promise.all([
           select('members', {
             select: 'id,first_name,last_name,preferred_name,display_name,email,created_at,archived_at,merged_into_id',
@@ -177,7 +191,31 @@ export function createMember(ctx) {
               'events.academic_year_id': `eq.${yearId}`,
             },
           }),
+          select('member_penalties', {
+            select: 'id,points,reason,occurred_on,category_id',
+            filters: {
+              member_id: `eq.${state.memberId}`,
+              academic_year_id: `eq.${yearId}`,
+              removed_at: 'is.null',
+            },
+          }),
+          select('v_noshow_penalties', {
+            select: 'signup_id,event_id,category_id,points,applies_at,penalty_waived_at',
+            filters: { member_id: `eq.${state.memberId}`, academic_year_id: `eq.${yearId}` },
+          }),
         ]);
+
+      // The events no-shows came from, by title. Usually already among the
+      // records' events; fetched only when one is not.
+      const titles = new Map(records.map((record) => [record.events?.id, record.events]));
+      const missing = [...new Set(noShows.map((row) => row.event_id))].filter((id) => !titles.has(id));
+      if (missing.length) {
+        const events = await select('events', {
+          select: 'id,title,occurred_on',
+          filters: { id: `in.(${missing.join(',')})` },
+        });
+        for (const event of events) titles.set(event.id, event);
+      }
 
       // A newer load() started and finished (or started and is still going)
       // while this one was waiting on the network. Whatever this call has
@@ -208,6 +246,8 @@ export function createMember(ctx) {
       // Only the categories this member has credit in. The Honorary checklist
       // beside it already lists what the rules measure, met or not.
       state.categories = categories.filter((row) => (state.totals.get(row.id) ?? 0) !== 0);
+      state.allCategories = categories;
+      state.penalties = penaltyRows(manual, noShows, titles, categories);
 
       state.checklist = await loadChecklist(state.status?.requirement_set_id ?? null);
       // The checklist RPC is its own await, and a newer load() can just as
@@ -306,6 +346,8 @@ export function createMember(ctx) {
     setHidden(el.honorary, !state.status?.is_honorary);
     setHidden(el.edit, ctx.canManage === false);
     setHidden(el.addRecord, ctx.canManage === false);
+    // Add penalty stays for every officer, not only the Secretary roles:
+    // docs/11-penalties.md.
     setHidden(el.remove, ctx.canManage === false || !state.enrolledThisYear || !ctx.removeFromYear);
     // Hidden until loadRetro() (called right after this) says otherwise, so a
     // section left over from whoever was open before is never shown against
@@ -399,13 +441,19 @@ export function createMember(ctx) {
     ['all', 'All'],
     ['pending', 'Pending'],
     ['rejected', 'Declined'],
+    ['penalty', 'Penalties'],
   ];
 
-  /** All, Pending, Declined: offered only when there is something to narrow to. */
+  /** All, Pending, Declined, Penalties: offered only when there is something to narrow to. */
   function renderRecordFilter() {
-    const counts = { all: state.records.length, pending: 0, rejected: 0 };
+    const counts = {
+      all: state.records.length + state.penalties.length,
+      pending: 0,
+      rejected: 0,
+      penalty: state.penalties.length,
+    };
     for (const record of state.records) {
-      if (record.status in counts) counts[record.status] += 1;
+      if (record.status === 'pending' || record.status === 'rejected') counts[record.status] += 1;
     }
     if (!counts[state.recordFilter]) state.recordFilter = 'all';
     const offered = RECORD_FILTERS.filter(([key]) => key === 'all' || counts[key] > 0);
@@ -434,19 +482,22 @@ export function createMember(ctx) {
     el.recordsCount.textContent = plural(state.records.length, 'record');
     renderRecordFilter();
 
-    if (!state.records.length) {
+    if (!state.records.length && !state.penalties.length) {
       el.records.replaceChildren(
         h('tr', {}, h('td', { class: 'muted', colspan: '5' }, 'No records this year')),
       );
       return;
     }
 
-    const shown = state.recordFilter === 'all'
-      ? state.records
-      : state.records.filter((record) => record.status === state.recordFilter);
+    const filter = state.recordFilter;
+    const shown = [
+      ...(filter === 'all' || filter === 'penalty' ? state.penalties : []),
+      ...(filter === 'penalty' ? [] : state.records.filter((record) => filter === 'all' || record.status === filter)),
+    ].sort((a, b) => String(rowDate(b)).localeCompare(String(rowDate(a))));
 
     el.records.replaceChildren(
       ...shown.map((record) => {
+        if (record.kind) return penaltyRow(record);
         const event = record.events ?? {};
         return h(
           'tr',
@@ -464,6 +515,77 @@ export function createMember(ctx) {
           ),
         );
       }),
+    );
+  }
+
+  const rowDate = (row) => (row.kind ? row.date : row.events?.occurred_on) ?? '';
+
+  /**
+   * Manual penalties and no-show penalties in one shape:
+   * { kind, id, title, date, points, category, status } where status is
+   * applied, waiting (grace period not over) or waived.
+   */
+  function penaltyRows(manual, noShows, events, categories) {
+    const name = (id) => categories.find((category) => category.id === id)?.name ?? '';
+    const today = new Date();
+    return [
+      ...manual.map((row) => ({
+        kind: 'manual',
+        id: row.id,
+        title: row.reason,
+        date: row.occurred_on,
+        points: Number(row.points),
+        category: name(row.category_id),
+        status: 'applied',
+      })),
+      ...noShows.map((row) => {
+        const event = events.get(row.event_id) ?? {};
+        return {
+          kind: 'no_show',
+          id: row.signup_id,
+          title: event.title ?? '',
+          date: new Date(row.applies_at).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }),
+          points: Number(row.points),
+          category: name(row.category_id),
+          status: row.penalty_waived_at ? 'waived' : new Date(row.applies_at) <= today ? 'applied' : 'waiting',
+        };
+      }),
+    ];
+  }
+
+  const PENALTY_STATUS = { applied: 'Applied', waived: 'Waived' };
+
+  function penaltyRow(penalty) {
+    const manual = penalty.kind === 'manual';
+    const action = manual
+      ? { label: 'Remove', run: () => removePenalty(penalty) }
+      : penalty.status === 'applied'
+        ? { label: 'Waive', run: () => setWaived(penalty, true) }
+        : penalty.status === 'waived'
+          ? { label: 'Restore', run: () => setWaived(penalty, false) }
+          : null;
+    return h(
+      'tr',
+      { dataset: { penalty: penalty.kind, status: penalty.status } },
+      h('td', {}, penalty.title),
+      h('td', { class: 'record-date' }, shortDate(penalty.date)),
+      h('td', {}, `−${number(penalty.points)} ${penalty.category}`.trim()),
+      h('td', {}, manual ? 'Penalty' : 'No-show penalty'),
+      h(
+        'td',
+        {},
+        h('span', { class: 'record-status', dataset: { status: penalty.status === 'applied' ? 'penalty' : penalty.status } },
+          PENALTY_STATUS[penalty.status] ?? `Applies ${shortDate(penalty.date)}`),
+        action
+          ? h('button', {
+              type: 'button',
+              class: 'button button-small record-row-action',
+              'aria-label': `${action.label} penalty, ${penalty.title}`,
+              disabled: state.busy,
+              onClick: action.run,
+            }, action.label)
+          : null,
+      ),
     );
   }
 
@@ -590,6 +712,82 @@ export function createMember(ctx) {
   }
 
   // -------------------------------------------------------------------------
+  // Penalties
+  // -------------------------------------------------------------------------
+
+  function openPenaltyDialog() {
+    setHidden(el.penaltyError, true);
+    el.penaltyWho.textContent = `${state.member.display_name}, ${ctx.year.label}`;
+    el.penaltyPoints.value = '1';
+    el.penaltyReason.value = '';
+    const live = state.allCategories.filter((category) => !category.archived_at);
+    el.penaltyCategory.replaceChildren(
+      ...live.map((category) => h('option', { value: category.id }, category.name)),
+    );
+    state.penaltyFor = state.memberId;
+    el.penaltyDialog.showModal();
+    el.penaltyReason.focus();
+  }
+
+  async function addPenalty(event) {
+    event.preventDefault();
+    const points = Number(el.penaltyPoints.value);
+    const reason = el.penaltyReason.value.trim();
+    const fail = (message, field) => {
+      el.penaltyError.textContent = message;
+      setHidden(el.penaltyError, false);
+      field.focus();
+    };
+    if (!el.penaltyPoints.value.trim() || !Number.isFinite(points) || points <= 0 || points > 100) {
+      return fail('Points must be more than 0 and at most 100', el.penaltyPoints);
+    }
+    if (!el.penaltyCategory.value) return fail('Pick a category', el.penaltyCategory);
+    if (!reason) return fail('Reason required', el.penaltyReason);
+    setHidden(el.penaltyError, true);
+    el.penaltyDialog.close();
+
+    const memberId = state.penaltyFor;
+    state.penaltyFor = null;
+    if (!memberId || memberId !== state.memberId) return;
+
+    await write(() => callRpc('add_member_penalty', {
+      p_member_id: memberId,
+      p_academic_year_id: ctx.year.id,
+      p_category_id: el.penaltyCategory.value,
+      p_points: points,
+      p_reason: reason,
+    }), 'Penalty added');
+  }
+
+  function removePenalty(penalty) {
+    if (!window.confirm(`Remove penalty: ${penalty.title}?`)) return; // copy-ok
+    return write(() => callRpc('remove_member_penalty', { p_penalty_id: penalty.id }), 'Penalty removed');
+  }
+
+  function setWaived(penalty, waived) {
+    return write(
+      () => callRpc('set_noshow_penalty_waived', { p_signup_id: penalty.id, p_waived: waived }),
+      waived ? 'Penalty waived' : 'Penalty restored',
+    );
+  }
+
+  async function write(call, said) {
+    if (state.busy) return;
+    setBusy(true);
+    try {
+      await call();
+      ctx.note(said);
+      announce(said);
+      await load();
+      ctx.onMemberChanged?.();
+    } catch (err) {
+      ctx.fail(err, null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Editing the member
   // -------------------------------------------------------------------------
 
@@ -650,6 +848,7 @@ export function createMember(ctx) {
   function setBusy(on) {
     state.busy = on;
     el.addRecord.disabled = on;
+    el.addPenalty.disabled = on;
     el.edit.disabled = on;
   }
 
@@ -659,6 +858,8 @@ export function createMember(ctx) {
     el.retroBody.append(retro.root);
     el.back.addEventListener('click', () => ctx.closeMember());
     el.addRecord.addEventListener('click', openRecordDialog);
+    el.addPenalty.addEventListener('click', openPenaltyDialog);
+    el.penaltyForm.addEventListener('submit', addPenalty);
     el.edit.addEventListener('click', openEditDialog);
     el.remove.addEventListener('click', () => {
       if (state.member) ctx.removeFromYear?.(state.member, () => ctx.closeMember());
@@ -666,7 +867,7 @@ export function createMember(ctx) {
     el.recordEvent.addEventListener('change', onEventChosen);
     el.recordForm.addEventListener('submit', addRecord);
     el.editForm.addEventListener('submit', saveEdit);
-    for (const dialog of [el.recordDialog, el.editDialog]) {
+    for (const dialog of [el.recordDialog, el.editDialog, el.penaltyDialog]) {
       dialog.querySelector('[data-close]')?.addEventListener('click', () => dialog.close());
     }
   }

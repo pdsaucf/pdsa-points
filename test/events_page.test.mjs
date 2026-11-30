@@ -409,8 +409,10 @@ test('portal_events returns the eight facts and categories for a visible upcomin
 
   assert.deepEqual(Object.keys(event).sort(), [
     'attire', 'categories', 'description', 'ends_at', 'id', 'location',
-    'members_only', 'occurred_on', 'released_at', 'signup', 'signups', 'starts_at', 'title',
+    'members_only', 'noshow_penalty', 'occurred_on', 'released_at', 'signup', 'signups', 'starts_at', 'title',
   ]);
+  // No sign-up form, so no rule to show.
+  assert.equal(event.noshow_penalty, null);
   assert.equal(event.location, 'Chemistry Building Room 101');
   assert.equal(event.attire, 'Business casual');
   assert.equal(event.signup, 'https://forms.example.com/rsvp');

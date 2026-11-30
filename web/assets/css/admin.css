@@ -3690,3 +3690,70 @@ a.button {
   font-size: 0.8125rem;
   overflow-wrap: anywhere;
 }
+
+/* Penalties: the no-show rule on the event form, the sheet's Penalty column,
+   and the member screen's penalty rows. */
+.penalty-fields {
+  display: grid;
+  grid-template-columns: 7rem minmax(10rem, 16rem) 11rem;
+  gap: 0.75rem;
+}
+
+.signup-email-preview-notice {
+  margin: 0.75rem 0 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--danger);
+}
+
+.signup-col-penalty {
+  white-space: nowrap;
+}
+
+.signup-col-penalty > *,
+.record-row-action {
+  vertical-align: middle;
+}
+
+.signup-col-penalty .button {
+  margin-left: 0.5rem;
+}
+
+.signup-penalty {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.signup-penalty[data-penalty='applied'] {
+  color: var(--danger);
+}
+
+.signup-penalty[data-penalty='waiting'],
+.signup-penalty[data-penalty='waived'] {
+  color: var(--ink-muted);
+}
+
+.dialog-row {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.record-status[data-status='penalty'] {
+  color: var(--danger);
+}
+
+.record-status[data-status='waived'],
+.record-status[data-status='waiting'] {
+  color: var(--ink-muted);
+}
+
+.record-row-action {
+  margin-left: 0.5rem;
+}
+
+@media (max-width: 34rem) {
+  .penalty-fields {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}

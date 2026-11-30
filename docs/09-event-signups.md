@@ -17,7 +17,9 @@ Under **Sign-ups**:
   reordered with the arrows. Name is always asked, and email for guests.
 - **Confirmation email**: how many days before the event, at what time, how many hours
   people have to confirm, and the subject and message, with placeholders
-  `{name} {event} {date} {time} {location} {confirm_by}` and a live preview.
+  `{name} {event} {date} {time} {location} {confirm_by} {penalty}` and a live preview.
+- **No-show penalty**: points taken from a category from confirmed no-shows, so many days
+  after the event. See docs/11-penalties.md.
 
 Everything saves with the event in one call, `save_event()`, which is
 `save_event_config()` plus the form in the same transaction and revision check.

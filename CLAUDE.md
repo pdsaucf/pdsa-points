@@ -22,6 +22,8 @@ Design docs, signed off before implementation:
   confirmation email, waitlists and drops, and the officer's sheet
 - [docs/10-google-calendar.md](docs/10-google-calendar.md) - posting live events to the
   Member Calendar, and handing the connection to the next board
+- [docs/11-penalties.md](docs/11-penalties.md) - no-show penalties computed from sign-ups,
+  manual penalties, and where members see the rule
 
 ## House rules
 
@@ -227,7 +229,12 @@ Breaking any of these reintroduces a problem the design exists to solve:
    leaderboard's names without totals, for the autocomplete; `portal_signup_submit()`
    answers with a place in line and when the email goes out; and the three
    `portal_signup*` link functions answer, by emailed token, only for that one sign-up.
-   Widening that surface further means editing the written-out list in
+   Migration 32 widens it for penalties (docs/11-penalties.md): `portal_events()` and
+   `portal_signup()` add an event's no-show rule (points, category name, grace days), and
+   `portal_attendance()` adds the member's own applied penalties for the year, each with
+   its points, category and reason. A manual penalty's reason is written by an officer
+   for the member to read, and the dialog says so; it is not a review note. Widening that
+   surface further means editing the written-out list in
    `test/privileges.test.mjs` on purpose.
 
 ## Review workflow

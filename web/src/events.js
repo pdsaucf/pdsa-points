@@ -45,6 +45,7 @@ import {
   PLACEHOLDERS,
   confirmByLabel,
   emailAt,
+  penaltyText,
   renderEmail,
 } from './signup-email.js';
 import {
@@ -149,6 +150,13 @@ export function createEvents(ctx) {
     emailReset: $('event-signup-email-reset'),
     emailPreviewSubject: $('event-signup-email-preview-subject'),
     emailPreviewBody: $('event-signup-email-preview-body'),
+    emailPreviewNotice: $('event-signup-email-preview-notice'),
+    penaltyEnabled: $('event-penalty-enabled'),
+    penaltyFields: $('event-penalty-fields'),
+    penaltyPoints: $('event-penalty-points'),
+    penaltyCategory: $('event-penalty-category'),
+    penaltyGrace: $('event-penalty-grace'),
+    penaltySummary: $('event-penalty-summary'),
 
     categories: $('event-categories'),
     categoryAdd: $('event-category-add'),
@@ -232,6 +240,7 @@ export function createEvents(ctx) {
     // The sign-up form's questions as edited: { key, id, kind, prompt,
     // required, choices } with choices one per line, as the officer typed.
     signupQuestions: [],
+    penaltyCategoryId: '',
     draftSignup: null, // set by Duplicate alongside draft
     closesAutoLinked: true, // whether the close time still tracks the date field
     saveEventId: null, // stable across a failed create, so retry cannot duplicate it
@@ -908,6 +917,7 @@ export function createEvents(ctx) {
       signup_email_subject: event.signup_email_subject,
       signup_email_body: event.signup_email_body,
       event_signup_questions: (event.event_signup_questions ?? []).map(({ id, ...question }) => question),
+      event_noshow_penalties: event.event_noshow_penalties ?? null,
     };
     const from = state.view;
     openForm(null);
@@ -1015,6 +1025,12 @@ export function createEvents(ctx) {
     el.confirmHours.value = String(signupSource?.signup_confirm_hours ?? 24);
     el.emailSubject.value = signupSource?.signup_email_subject ?? DEFAULT_SUBJECT;
     el.emailBody.value = signupSource?.signup_email_body ?? DEFAULT_BODY;
+    const rule = noshowRule(signupSource);
+    el.penaltyEnabled.checked = Boolean(rule);
+    el.penaltyPoints.value = String(rule ? Number(rule.points) : 1);
+    el.penaltyGrace.value = String(rule?.grace_days ?? 2);
+    state.penaltyCategoryId = rule?.category_id ?? '';
+    renderPenaltyCategories();
     state.signupQuestions = [...(signupSource?.event_signup_questions ?? [])]
       .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
       .map((question) => ({
@@ -1293,7 +1309,57 @@ export function createEvents(ctx) {
     setHidden(el.signupFields, !on);
     setHidden(el.signupLinkField, on);
     renderSignupQuestions();
+    renderPenalty();
     renderEmailPreview();
+  }
+
+  // -- the no-show penalty --------------------------------------------------
+
+  /** PostgREST embeds a one-to-one table as an object, or null. */
+  function noshowRule(source) {
+    const rule = source?.event_noshow_penalties;
+    return Array.isArray(rule) ? rule[0] ?? null : rule ?? null;
+  }
+
+  /**
+   * Live categories, plus the one already on the rule if it has been retired
+   * since, so an old event saves again unchanged. Clinical first when nothing
+   * is picked yet, since that is the rule the club runs.
+   */
+  function renderPenaltyCategories() {
+    const offered = state.categories.filter(
+      (category) => !category.archived_at || category.id === state.penaltyCategoryId,
+    );
+    if (!state.penaltyCategoryId) {
+      state.penaltyCategoryId =
+        offered.find((category) => /clinical/i.test(category.name) && !/non/i.test(category.name))?.id ??
+        offered[0]?.id ?? '';
+    }
+    el.penaltyCategory.replaceChildren(
+      ...offered.map((category) => h('option', { value: category.id }, category.name)),
+    );
+    el.penaltyCategory.value = state.penaltyCategoryId;
+  }
+
+  /** The rule as members will read it, or null when it is off or incomplete. */
+  function penaltyFromFields() {
+    if (!el.penaltyEnabled.checked) return null;
+    const category = state.categories.find((row) => row.id === el.penaltyCategory.value);
+    const points = Number(el.penaltyPoints.value);
+    if (!category || !Number.isFinite(points) || points <= 0) return null;
+    return { points, category: category.name };
+  }
+
+  function renderPenalty() {
+    const on = el.penaltyEnabled.checked;
+    setHidden(el.penaltyFields, !on);
+    const rule = penaltyFromFields();
+    const grace = Number(el.penaltyGrace.value);
+    const text = rule ? penaltyText(rule) : '';
+    el.penaltySummary.textContent = text
+      ? `${text}, applies ${grace === 0 ? 'when the event ends' : `${plural(grace, 'day')} after the event`}`
+      : '';
+    setHidden(el.penaltySummary, !text);
   }
 
   // -- the confirmation email ---------------------------------------------
@@ -1344,9 +1410,13 @@ export function createEvents(ctx) {
         location: el.location.value.trim() || null,
       },
       confirmBy,
+      penalty: penaltyFromFields(),
     };
     el.emailPreviewSubject.textContent = renderEmail(el.emailSubject.value || DEFAULT_SUBJECT, values);
     el.emailPreviewBody.textContent = renderEmail(el.emailBody.value || DEFAULT_BODY, values);
+    const notice = penaltyText(values.penalty);
+    el.emailPreviewNotice.textContent = notice;
+    setHidden(el.emailPreviewNotice, !notice);
   }
 
   function renderSignupQuestions() {
@@ -1502,6 +1572,21 @@ export function createEvents(ctx) {
     if (!el.emailTime.value) {
       return { error: 'Pick a time for the email', focus: el.emailTime };
     }
+    let noshowPenalty = null;
+    if (el.signupsEnabled.checked && el.penaltyEnabled.checked) {
+      const points = Number(el.penaltyPoints.value);
+      if (!el.penaltyPoints.value.trim() || !Number.isFinite(points) || points <= 0 || points > 100) {
+        return { error: 'Penalty points must be more than 0 and at most 100', focus: el.penaltyPoints };
+      }
+      const grace = Number(el.penaltyGrace.value);
+      if (!Number.isInteger(grace) || grace < 0 || grace > 30) {
+        return { error: 'Penalty applies 0 to 30 days after the event', focus: el.penaltyGrace };
+      }
+      if (!el.penaltyCategory.value) {
+        return { error: 'Pick a category for the penalty', focus: el.penaltyCategory };
+      }
+      noshowPenalty = { points, category_id: el.penaltyCategory.value, grace_days: grace };
+    }
     if (el.signupsEnabled.checked) {
       // The server refuses this too; saying it here points at the field.
       const sendAt = emailAt(el.date.value, days, el.emailTime.value);
@@ -1523,6 +1608,7 @@ export function createEvents(ctx) {
         capacity,
         closes_at: fromNewYorkDatetimeLocalValue(el.signupCloses.value, state.editingEvent?.signup_closes_at ?? null),
         questions,
+        noshow_penalty: noshowPenalty,
       },
     };
   }
@@ -1884,6 +1970,13 @@ export function createEvents(ctx) {
     el.evidencePrompt.addEventListener('input', onEvidencePromptChange);
     el.signupsEnabled.addEventListener('change', renderSignupFields);
     el.signupQuestionAdd.addEventListener('click', addSignupQuestion);
+    const onPenaltyInput = () => {
+      state.penaltyCategoryId = el.penaltyCategory.value;
+      renderPenalty();
+      renderEmailPreview();
+    };
+    for (const field of [el.penaltyEnabled, el.penaltyCategory]) field.addEventListener('change', onPenaltyInput);
+    for (const field of [el.penaltyPoints, el.penaltyGrace]) field.addEventListener('input', onPenaltyInput);
     el.emailPlaceholders.replaceChildren(
       ...PLACEHOLDERS.map((placeholder) => {
         const chip = h('button', {
