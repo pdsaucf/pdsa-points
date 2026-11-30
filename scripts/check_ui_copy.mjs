@@ -36,6 +36,16 @@ const PRONOUNCEMENT = /^(Nobody|Nothing|Everything|Everyone|Everybody|Somebody|S
 // PostgREST filter prefixes, `eq.${id}`, are code.
 const OPERATOR = /^(not\.)?(eq|neq|gt|gte|lt|lte|like|ilike|is|in|cs|cd|ov|fts)\.$/;
 
+// All-caps styling, in a stylesheet, a style attribute or a script. Acronyms
+// typed in capitals (PDSA, CSV) are words, not styling, and are not checked.
+const ALL_CAPS =
+  /text-transform\s*:\s*uppercase|textTransform\s*=\s*['"`]uppercase|\b(all-)?(small|petite)-caps\b/i;
+
+/** True when one line of CSS, HTML or JS renders text in capitals. */
+export function stylesAllCaps(line) {
+  return ALL_CAPS.test(line);
+}
+
 /** True when one piece of copy breaks the rule. Exported for the test. */
 export function readsAsPronouncement(text) {
   if (OPERATOR.test(text)) return false;
@@ -203,15 +213,44 @@ export async function findTerminalPeriods() {
   return problems;
 }
 
+// Every stylesheet, page and script under web/, assets included, since that is
+// where the stylesheets live. The mock server is test scaffolding.
+async function walkStyled(dir) {
+  const out = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (entry.name !== 'mock' && entry.name !== 'node_modules') out.push(...(await walkStyled(join(dir, entry.name))));
+    } else if (/\.(css|html|js)$/.test(entry.name)) {
+      out.push(join(dir, entry.name));
+    }
+  }
+  return out;
+}
+
+export async function findAllCaps() {
+  const problems = [];
+  for (const file of await walkStyled(WEB)) {
+    const lines = (await readFile(file, 'utf8')).split('\n');
+    lines.forEach((line, i) => {
+      if (stylesAllCaps(line) && !/copy-ok/.test(line)) problems.push(`${relative(REPO, file)}:${i + 1}: ${line.trim()}`);
+    });
+  }
+  return problems;
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const problems = await findTerminalPeriods();
+  const caps = await findAllCaps();
   if (problems.length) {
     console.error(
       `UI copy that reads as a pronouncement (${problems.length}). No closing period, one clause per ` +
         `string, and no "Nobody", "Nothing" or "Everything" openers. See "UI copy style" in CLAUDE.md.\n` +
         problems.join('\n'),
     );
-    process.exit(1);
   }
+  if (caps.length) {
+    console.error(`All-caps styling (${caps.length}). Write sentence case. See "No all-caps" in CLAUDE.md.\n` + caps.join('\n'));
+  }
+  if (problems.length || caps.length) process.exit(1);
   console.log('OK: UI copy reads as labels');
 }
